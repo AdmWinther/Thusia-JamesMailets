@@ -8,14 +8,19 @@ SMTP relay. The relay only sends mail whose `From:` is on our own domain, and re
 check DMARC against the `From:` domain, so a forward that keeps the original sender's
 `From:` is refused.
 
-For every recipient that has a forward mapping (a mask), `ForwardAsMask` makes a copy with:
-- `From: "<original name> via Thusia" <mask>`
-- envelope sender (MAIL FROM) set to the mask
-- `Reply-To:` set to the original sender, unless one is already present
-- the original `DKIM-Signature` removed (the rewrite breaks it; the relay re-signs)
+For every recipient that has a forward mapping (a mask), `ForwardAsMask`:
+1. delivers the original, unchanged, to the mask's own Inbox (through the
+   `inboxProcessor`, default `mask-inbox`, which has no `RecipientRewriteTable`), so the
+   user can log in to the mask and reply as the mask;
+2. forwards a copy to the real inbox with:
+   - `From: "<name> (<sender address>) via Thusia to <mask>" <fromAddress>` (a no-reply
+     address on our domain)
+   - `Reply-To:`, `Mail-Reply-To:` and `Mail-Followup-To:` removed, so a reply from the
+     real inbox goes to the no-reply address and never reveals the real address
+   - envelope sender (MAIL FROM) set to the mask, so bounces land in the mask
+   - the original `DKIM-Signature` removed (the rewrite breaks it; the relay re-signs)
 
-Real mailboxes (no forward mapping) are not touched. v1 is receive-only: replying from
-the real inbox goes directly to the original sender and reveals the real address.
+Real mailboxes (no forward mapping) are not touched.
 
 ## Build
 ```
@@ -31,5 +36,8 @@ processor before `RecipientRewriteTable`:
 ```xml
 <mailet match="RecipientIsLocal" class="com.thusia.mailets.ForwardAsMask">
     <brandName>Thusia</brandName>
+    <inboxProcessor>mask-inbox</inboxProcessor>
+    <fromAddress>noreply@example.com</fromAddress>
 </mailet>
 ```
+`fromAddress` is required: James will not start the mailet without it.

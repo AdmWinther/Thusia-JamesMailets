@@ -24,19 +24,21 @@ import org.apache.mailet.base.GenericMailet;
  * <p>For every recipient that has a forward mapping (a mask), the original is first sent,
  * unchanged, to the {@code inboxProcessor} (default {@code mask-inbox}), which delivers it
  * locally without RecipientRewriteTable. The user can log in to the mask and reply from
- * there. Then a copy of the mail is made
- * with {@code From:} set to the mask ("Original Name via Thusia" &lt;mask&gt;), the
- * envelope sender set to the mask, and {@code Reply-To:} set to the original sender.
- * Real mailboxes (no forward mapping) are left untouched.
+ * there. Then a copy of the mail is made with
+ * {@code From: "Name (sender@address) via Thusia to mask" <fromAddress>} (a no-reply
+ * address on our domain), all reply headers removed, and the mask as envelope sender
+ * (bounces land in the mask). Real mailboxes (no forward mapping) are left untouched.
  *
- * <p>v1 is receive-only: replying from the real inbox goes straight to the original
- * sender and reveals the real address.
+ * <p>Replying from the real inbox therefore goes to the no-reply address, never to the
+ * original sender, so the real address is not revealed. To answer, the user replies from
+ * the mask mailbox.
  *
  * <p>Place it in the {@code transport} processor, before {@code RecipientRewriteTable}:
  * <pre>
  * &lt;mailet match="RecipientIsLocal" class="com.thusia.mailets.ForwardAsMask"&gt;
  *     &lt;brandName&gt;Thusia&lt;/brandName&gt;
  *     &lt;inboxProcessor&gt;mask-inbox&lt;/inboxProcessor&gt;
+ *     &lt;fromAddress&gt;noreply@example.com&lt;/fromAddress&gt;  (required)
  * &lt;/mailet&gt;
  * </pre>
  */
@@ -44,6 +46,7 @@ public class ForwardAsMask extends GenericMailet {
     private final RecipientRewriteTable rrt;
     private String brand;
     private String inboxProcessor;
+    private MailAddress fromAddress;
 
     @Inject
     public ForwardAsMask(RecipientRewriteTable rrt) {
@@ -51,9 +54,14 @@ public class ForwardAsMask extends GenericMailet {
     }
 
     @Override
-    public void init() {
+    public void init() throws MessagingException {
         brand = getInitParameter("brandName", "Thusia");
         inboxProcessor = getInitParameter("inboxProcessor", "mask-inbox");
+        String from = getInitParameter("fromAddress");
+        if (from == null || from.isBlank()) {
+            throw new MessagingException("ForwardAsMask: the fromAddress parameter is required");
+        }
+        fromAddress = new MailAddress(from.trim());
     }
 
     @Override
@@ -122,16 +130,22 @@ public class ForwardAsMask extends GenericMailet {
         Address[] from = msg.getFrom();
         InternetAddress original = (from != null && from.length > 0 && from[0] instanceof InternetAddress)
                 ? (InternetAddress) from[0] : null;
-        String name = original == null ? "Unknown sender"
-                : original.getPersonal() != null ? original.getPersonal() : original.getAddress();
+        // "John Doe (john@example.org) via Thusia to mask@our.domain"
+        String sender = original == null ? "Unknown sender"
+                : (original.getPersonal() != null && !original.getPersonal().isBlank())
+                    ? original.getPersonal() + " (" + original.getAddress() + ")"
+                    : original.getAddress();
+        String display = sender + " via " + brand + " to " + mask.asString();
         try {
-            msg.setFrom(new InternetAddress(mask.asString(), name + " via " + brand, "UTF-8"));
+            msg.setFrom(new InternetAddress(fromAddress.asString(), display, "UTF-8"));
         } catch (UnsupportedEncodingException e) {
             throw new MessagingException("Cannot encode From display name", e);
         }
-        if (msg.getHeader("Reply-To") == null && original != null) {
-            msg.setReplyTo(new Address[]{original}); // receive-only v1
-        }
+        // Replies from the real inbox go to the no-reply From:, never to the original
+        // sender, so the real address is not revealed.
+        msg.removeHeader("Reply-To");
+        msg.removeHeader("Mail-Reply-To");
+        msg.removeHeader("Mail-Followup-To");
         msg.removeHeader("Sender");
         msg.removeHeader("DKIM-Signature"); // broken by the rewrite anyway
         msg.saveChanges();
