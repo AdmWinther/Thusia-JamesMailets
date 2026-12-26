@@ -18,9 +18,13 @@ import org.apache.mailet.Mail;
 import org.apache.mailet.base.GenericMailet;
 
 /**
- * Rewrites mail addressed to a forwarding mask so it can be relayed under our own domain.
+ * Delivers mail addressed to a forwarding mask to the mask's own Inbox, unchanged, and
+ * forwards a rewritten copy under our own domain.
  *
- * <p>For every recipient that has a forward mapping (a mask), a copy of the mail is made
+ * <p>For every recipient that has a forward mapping (a mask), the original is first sent,
+ * unchanged, to the {@code inboxProcessor} (default {@code mask-inbox}), which delivers it
+ * locally without RecipientRewriteTable. The user can log in to the mask and reply from
+ * there. Then a copy of the mail is made
  * with {@code From:} set to the mask ("Original Name via Thusia" &lt;mask&gt;), the
  * envelope sender set to the mask, and {@code Reply-To:} set to the original sender.
  * Real mailboxes (no forward mapping) are left untouched.
@@ -32,12 +36,14 @@ import org.apache.mailet.base.GenericMailet;
  * <pre>
  * &lt;mailet match="RecipientIsLocal" class="com.thusia.mailets.ForwardAsMask"&gt;
  *     &lt;brandName&gt;Thusia&lt;/brandName&gt;
+ *     &lt;inboxProcessor&gt;mask-inbox&lt;/inboxProcessor&gt;
  * &lt;/mailet&gt;
  * </pre>
  */
 public class ForwardAsMask extends GenericMailet {
     private final RecipientRewriteTable rrt;
     private String brand;
+    private String inboxProcessor;
 
     @Inject
     public ForwardAsMask(RecipientRewriteTable rrt) {
@@ -47,6 +53,7 @@ public class ForwardAsMask extends GenericMailet {
     @Override
     public void init() {
         brand = getInitParameter("brandName", "Thusia");
+        inboxProcessor = getInitParameter("inboxProcessor", "mask-inbox");
     }
 
     @Override
@@ -71,7 +78,11 @@ public class ForwardAsMask extends GenericMailet {
             return; // real mailboxes: untouched
         }
 
-        // One copy per mask, so each carries its own From:
+        // 1. The original, unchanged, into each mask's own Inbox. It goes to a processor
+        //    without RecipientRewriteTable, so it is stored rather than forwarded again.
+        getMailetContext().sendMail(mail.getSender(), masks, mail.getMessage(), inboxProcessor);
+
+        // 2. One rewritten copy per mask, so each carries its own From:
         for (MailAddress mask : masks) {
             // Keep the original Message-ID: saveChanges() on a plain MimeMessage would
             // replace it (breaking threading and exposing the container hostname).
