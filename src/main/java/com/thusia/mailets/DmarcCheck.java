@@ -17,11 +17,21 @@ import org.apache.james.core.MailAddress;
 import org.apache.james.jdkim.DKIMVerifier;
 import org.apache.james.jdkim.api.SignatureRecord;
 import org.apache.james.jdkim.exceptions.FailException;
-import org.apache.james.jspf.impl.DefaultSPF;
+import org.apache.james.jspf.core.DNSServiceEnabled;
+import org.apache.james.jspf.core.MacroExpand;
+import org.apache.james.jspf.core.MacroExpandEnabled;
+import org.apache.james.jspf.core.SPFCheckEnabled;
+import org.apache.james.jspf.executor.SynchronousSPFExecutor;
+import org.apache.james.jspf.impl.DNSServiceXBillImpl;
+import org.apache.james.jspf.impl.DefaultTermsFactory;
 import org.apache.james.jspf.impl.SPF;
+import org.apache.james.jspf.parser.RFC4408SPF1Parser;
+import org.apache.james.jspf.wiring.WiringServiceTable;
 import org.apache.mailet.Attribute;
 import org.apache.mailet.Mail;
 import org.apache.mailet.base.GenericMailet;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.xbill.DNS.Lookup;
 import org.xbill.DNS.Record;
 import org.xbill.DNS.TXTRecord;
@@ -55,6 +65,7 @@ import com.google.common.net.InternetDomainName;
  * </pre>
  */
 public class DmarcCheck extends GenericMailet {
+    private static final Logger LOGGER = LoggerFactory.getLogger(DmarcCheck.class);
     private static final String AR_HEADER = "Authentication-Results";
 
     private String authservId;
@@ -67,7 +78,21 @@ public class DmarcCheck extends GenericMailet {
             throw new MessagingException("DmarcCheck: the authservId parameter is required");
         }
         authservId = id.trim();
-        spf = new DefaultSPF();
+        spf = synchronousSpf();
+    }
+
+    // Same wiring as jSPF's DefaultSPF, but with the synchronous executor: the default
+    // asynchronous one returns "none" for every check with the dnsjava in James 3.8.2.
+    private static SPF synchronousSpf() {
+        DNSServiceXBillImpl dns = new DNSServiceXBillImpl();
+        WiringServiceTable wiring = new WiringServiceTable();
+        wiring.put(DNSServiceEnabled.class, dns);
+        MacroExpand macroExpand = new MacroExpand(dns);
+        wiring.put(MacroExpandEnabled.class, macroExpand);
+        RFC4408SPF1Parser parser = new RFC4408SPF1Parser(new DefaultTermsFactory(wiring));
+        SPF spf = new SPF(dns, parser, macroExpand, new SynchronousSPFExecutor(dns));
+        wiring.put(SPFCheckEnabled.class, spf);
+        return spf;
     }
 
     @Override
@@ -103,16 +128,15 @@ public class DmarcCheck extends GenericMailet {
                     dmarcResult = pass ? "pass" : "fail";
                 }
             } catch (TempError e) {
-                log("DMARC lookup failed for " + fromDomain + ": " + e.getMessage());
+                LOGGER.warn("DMARC lookup failed for {}: {}", fromDomain, e.getMessage());
                 dmarcResult = "temperror";
             }
         }
 
         // Zero trust: anything that is not a DMARC pass is dropped silently.
         if (!"pass".equals(dmarcResult)) {
-            log("DMARC " + dmarcResult + " for From: domain " + fromDomain
-                    + " (spf=" + spfResult + ", dkim=" + dkimResult + ") from "
-                    + mail.getRemoteAddr() + ": dropped");
+            LOGGER.warn("DMARC {} for From: domain {} (spf={}, dkim={}) from {}: dropped",
+                    dmarcResult, fromDomain, spfResult, dkimResult, mail.getRemoteAddr());
             mail.setState(Mail.GHOST);
             return;
         }
@@ -167,7 +191,7 @@ public class DmarcCheck extends GenericMailet {
             String result = spf.checkSPF(mail.getRemoteAddr(), mail.getMaybeSender().asString(), helo).getResult();
             return result == null ? "none" : result.toLowerCase(Locale.ROOT);
         } catch (Exception e) {
-            log("SPF check failed: " + e.getMessage());
+            LOGGER.warn("SPF check failed: {}", e.getMessage());
             return "temperror";
         }
     }
@@ -190,7 +214,7 @@ public class DmarcCheck extends GenericMailet {
         } catch (FailException e) {
             return "fail";
         } catch (Exception e) {
-            log("DKIM check failed: " + e.getMessage());
+            LOGGER.warn("DKIM check failed: {}", e.getMessage());
             return "temperror";
         }
     }

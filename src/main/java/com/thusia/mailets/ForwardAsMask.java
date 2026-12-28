@@ -16,6 +16,8 @@ import org.apache.james.rrt.api.RecipientRewriteTable;
 import org.apache.james.rrt.lib.Mapping;
 import org.apache.mailet.Mail;
 import org.apache.mailet.base.GenericMailet;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Delivers mail addressed to a forwarding mask to the mask's own Inbox, unchanged, and
@@ -43,6 +45,7 @@ import org.apache.mailet.base.GenericMailet;
  * </pre>
  */
 public class ForwardAsMask extends GenericMailet {
+    private static final Logger LOGGER = LoggerFactory.getLogger(ForwardAsMask.class);
     private final RecipientRewriteTable rrt;
     private String brand;
     private String inboxProcessor;
@@ -121,7 +124,7 @@ public class ForwardAsMask extends GenericMailet {
             return !rrt.getResolvedMappings(rcpt.getLocalPart(), rcpt.getDomain(),
                     EnumSet.of(Mapping.Type.Forward)).isEmpty();
         } catch (Exception e) {
-            log("Mapping lookup failed for " + rcpt.asString() + ": " + e.getMessage());
+            LOGGER.warn("Mapping lookup failed for {}: {}", rcpt.asString(), e.getMessage());
             return false; // fail safe: leave the mail as is
         }
     }

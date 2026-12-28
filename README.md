@@ -34,7 +34,8 @@ applies) and checks alignment (relaxed by default, strict with `adkim=s`/`aspf=s
 **Zero trust:** only mail that passes DMARC is delivered. Everything else is dropped
 silently (never delivered, forwarded or bounced): `fail` under any policy, `none` (no
 DMARC record, or no single valid `From:`) and `temperror` (DNS lookup failed). Each drop is
-logged with the results and the connecting IP. Passing mail gets
+logged at WARN (logger `com.thusia.mailets.DmarcCheck`) with the results and the
+connecting IP. Passing mail gets
 `Authentication-Results: <authservId>; spf=…; dkim=…; dmarc=pass …`; any incoming
 `Authentication-Results` claiming our `authservId` is removed first.
 
