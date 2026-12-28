@@ -22,6 +22,26 @@ For every recipient that has a forward mapping (a mask), `ForwardAsMask`:
 
 Real mailboxes (no forward mapping) are not touched.
 
+## DmarcCheck
+Inbound SPF, DKIM and DMARC check, run before `ForwardAsMask`. Without it, a forged
+`From:` would be re-sent from our domain, signed by the relay, and reach the real inbox
+looking verified.
+
+For mail received from outside it checks SPF (jSPF), verifies DKIM (jDKIM), looks up the
+`From:` domain's DMARC record (falling back to the organisational domain, where `sp=`
+applies) and checks alignment (relaxed by default, strict with `adkim=s`/`aspf=s`).
+
+**Zero trust:** only mail that passes DMARC is delivered. Everything else is dropped
+silently (never delivered, forwarded or bounced): `fail` under any policy, `none` (no
+DMARC record, or no single valid `From:`) and `temperror` (DNS lookup failed). Each drop is
+logged with the results and the connecting IP. Passing mail gets
+`Authentication-Results: <authservId>; spf=…; dkim=…; dmarc=pass …`; any incoming
+`Authentication-Results` claiming our `authservId` is removed first.
+
+Not checked: mail from authenticated users, mail created by mailets, and mail from the
+loopback address. jSPF, jDKIM, dnsjava and Guava are already in the James image, so they
+are `provided` dependencies.
+
 ## Build
 ```
 mvn package
@@ -41,3 +61,10 @@ processor before `RecipientRewriteTable`:
 </mailet>
 ```
 `fromAddress` is required: James will not start the mailet without it.
+
+`DmarcCheck` goes directly before it; `authservId` (normally your domain) is required:
+```xml
+<mailet match="RecipientIsLocal" class="com.thusia.mailets.DmarcCheck">
+    <authservId>example.com</authservId>
+</mailet>
+```
