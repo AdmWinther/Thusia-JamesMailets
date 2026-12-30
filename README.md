@@ -31,17 +31,25 @@ For mail received from outside it checks SPF (jSPF), verifies DKIM (jDKIM), look
 `From:` domain's DMARC record (falling back to the organisational domain, where `sp=`
 applies) and checks alignment (relaxed by default, strict with `adkim=s`/`aspf=s`).
 
-**Zero trust:** only mail that passes DMARC is delivered. Everything else is dropped
-silently (never delivered, forwarded or bounced): `fail` under any policy, `none` (no
-DMARC record, or no single valid `From:`) and `temperror` (DNS lookup failed). Each drop is
-logged at WARN (logger `com.thusia.mailets.DmarcCheck`) with the results and the
-connecting IP. Passing mail gets
-`Authentication-Results: <authservId>; spf=…; dkim=…; dmarc=pass …`; any incoming
-`Authentication-Results` claiming our `authservId` is removed first.
+**Zero trust:** only mail whose `From:` domain is authenticated is accepted: a DMARC pass
+or, if the domain publishes no DMARC record, an SPF or DKIM pass aligned (relaxed) with
+the `From:` domain. Reply-To is never taken as proof. The check runs during the SMTP
+session in `DmarcSmtpHook` (port 25), before James answers: `fail` under any policy,
+`none` without an aligned pass, and mail without a single valid `From:` are refused with
+`550 5.7.1` and a short reason, so the sending server bounces the mail to its own user; `temperror` (DNS
+lookup failed) gets `451 4.7.1`, so the sender retries. We never send a bounce ourselves,
+since it would go to a possibly forged sender. Each refusal is logged at WARN (logger
+`com.thusia.mailets.DmarcSmtpHook`) with the results and the connecting IP.
+
+`DmarcCheck` then adds `Authentication-Results: <authservId>; spf=…; dkim=…; dmarc=pass …`
+from the hook's results, removing any incoming `Authentication-Results` that claims our
+`authservId`. As a backstop, mail from outside that carries no hook results is checked
+again here, and anything that doesn't pass is dropped silently and logged ("backstop; is
+DmarcSmtpHook registered?").
 
 Not checked: mail from authenticated users, mail created by mailets, and mail from the
-loopback address. jSPF, jDKIM, dnsjava and Guava are already in the James image, so they
-are `provided` dependencies.
+loopback address. jSPF, jDKIM, dnsjava, Guava and James's SMTP hook API are already in the
+James image, so they are `provided` dependencies.
 
 ## Build
 ```
@@ -68,4 +76,10 @@ processor before `RecipientRewriteTable`:
 <mailet match="RecipientIsLocal" class="com.thusia.mailets.DmarcCheck">
     <authservId>example.com</authservId>
 </mailet>
+```
+
+`DmarcSmtpHook` goes in the port-25 `handlerchain` of `smtpserver.xml`, **before**
+`CoreCmdHandlerLoader`:
+```xml
+<handler class="com.thusia.mailets.DmarcSmtpHook"/>
 ```
