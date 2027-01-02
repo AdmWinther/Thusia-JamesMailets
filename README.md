@@ -22,6 +22,11 @@ For every recipient that has a forward mapping (a mask), `ForwardAsMask`:
 
 Real mailboxes (no forward mapping) are not touched.
 
+**Loop guard:** the mail is stored in the mask's Inbox but not forwarded when its envelope
+sender or `From:` is the mask's own forward target (the user's main address, e.g. the main
+inbox auto-forwards to the mask), or when its `From:` is our `fromAddress` (one of our own
+forwards coming back). Each skip is logged at INFO.
+
 ## DmarcCheck
 Inbound SPF, DKIM and DMARC check, run before `ForwardAsMask`. Without it, a forged
 `From:` would be re-sent from our domain, signed by the relay, and reach the real inbox

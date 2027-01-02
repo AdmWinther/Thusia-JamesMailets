@@ -3,7 +3,13 @@ package com.thusia.mailets;
 import java.io.UnsupportedEncodingException;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 import javax.mail.Address;
@@ -34,6 +40,15 @@ import org.slf4j.LoggerFactory;
  * <p>Replying from the real inbox therefore goes to the no-reply address, never to the
  * original sender, so the real address is not revealed. To answer, the user replies from
  * the mask mailbox.
+ *
+ * <p>Loop guard: a mail is stored in the mask's Inbox but <b>not</b> forwarded when
+ * <ul>
+ *   <li>its envelope sender or {@code From:} is one of the mask's own forward targets
+ *       (the user's main address), e.g. the main inbox auto-forwards to the mask, or the
+ *       user writes to their own mask; or</li>
+ *   <li>its {@code From:} is our {@code fromAddress}: one of our own forwards coming back,
+ *       e.g. through a provider whose forwarding rewrites the envelope sender.</li>
+ * </ul>
  *
  * <p>Place it in the {@code transport} processor, before {@code RecipientRewriteTable}:
  * <pre>
@@ -79,10 +94,12 @@ public class ForwardAsMask extends GenericMailet {
             return;
         }
 
-        List<MailAddress> masks = new ArrayList<>();
+        // Each mask with its forward targets (the user's main address).
+        Map<MailAddress, Set<String>> masks = new LinkedHashMap<>();
         for (MailAddress rcpt : mail.getRecipients()) {
-            if (isForwardingMask(rcpt)) {
-                masks.add(rcpt);
+            Set<String> targets = forwardTargets(rcpt);
+            if (!targets.isEmpty()) {
+                masks.put(rcpt, targets);
             }
         }
         if (masks.isEmpty()) {
@@ -91,10 +108,24 @@ public class ForwardAsMask extends GenericMailet {
 
         // 1. The original, unchanged, into each mask's own Inbox. It goes to a processor
         //    without RecipientRewriteTable, so it is stored rather than forwarded again.
-        getMailetContext().sendMail(mail.getSender(), masks, mail.getMessage(), inboxProcessor);
+        List<MailAddress> maskList = new ArrayList<>(masks.keySet());
+        getMailetContext().sendMail(mail.getSender(), maskList, mail.getMessage(), inboxProcessor);
 
-        // 2. One rewritten copy per mask, so each carries its own From:
-        for (MailAddress mask : masks) {
+        // 2. One rewritten copy per mask, so each carries its own From:, except where
+        //    forwarding would send the mail back to where it came from (loop guard).
+        String envelope = mail.getSender().asString().toLowerCase(Locale.ROOT);
+        String from = fromHeaderAddress(mail.getMessage());
+        boolean ownForwardBack = fromAddress.asString().equalsIgnoreCase(from);
+        for (Map.Entry<MailAddress, Set<String>> entry : masks.entrySet()) {
+            MailAddress mask = entry.getKey();
+            if (ownForwardBack) {
+                LOGGER.info("Not forwarding mail for {}: it is one of our own forwards coming back", mask.asString());
+                continue;
+            }
+            if (entry.getValue().contains(envelope) || (from != null && entry.getValue().contains(from))) {
+                LOGGER.info("Not forwarding mail for {}: sent by its own main address", mask.asString());
+                continue;
+            }
             // Keep the original Message-ID: saveChanges() on a plain MimeMessage would
             // replace it (breaking threading and exposing the container hostname).
             MimeMessage copy = new MimeMessage(mail.getMessage()) {
@@ -111,7 +142,7 @@ public class ForwardAsMask extends GenericMailet {
         }
 
         List<MailAddress> rest = new ArrayList<>(mail.getRecipients());
-        rest.removeAll(masks);
+        rest.removeAll(maskList);
         if (rest.isEmpty()) {
             mail.setState(Mail.GHOST);
         } else {
@@ -119,13 +150,33 @@ public class ForwardAsMask extends GenericMailet {
         }
     }
 
-    private boolean isForwardingMask(MailAddress rcpt) {
+    // The forward targets of a recipient (lower case); empty if it is not a forwarding mask.
+    private Set<String> forwardTargets(MailAddress rcpt) {
         try {
-            return !rrt.getResolvedMappings(rcpt.getLocalPart(), rcpt.getDomain(),
-                    EnumSet.of(Mapping.Type.Forward)).isEmpty();
+            return rrt.getResolvedMappings(rcpt.getLocalPart(), rcpt.getDomain(),
+                            EnumSet.of(Mapping.Type.Forward))
+                    .asStream()
+                    .map(Mapping::asMailAddress)
+                    .flatMap(Optional::stream)
+                    .map(a -> a.asString().toLowerCase(Locale.ROOT))
+                    .collect(Collectors.toSet());
         } catch (Exception e) {
             LOGGER.warn("Mapping lookup failed for {}: {}", rcpt.asString(), e.getMessage());
-            return false; // fail safe: leave the mail as is
+            return Set.of(); // fail safe: leave the mail as is
+        }
+    }
+
+    // The single From: address (lower case), or null.
+    private static String fromHeaderAddress(MimeMessage msg) {
+        try {
+            Address[] from = msg.getFrom();
+            if (from == null || from.length != 1 || !(from[0] instanceof InternetAddress)) {
+                return null;
+            }
+            String address = ((InternetAddress) from[0]).getAddress();
+            return address == null ? null : address.trim().toLowerCase(Locale.ROOT);
+        } catch (MessagingException e) {
+            return null;
         }
     }
 
