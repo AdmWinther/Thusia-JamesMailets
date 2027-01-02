@@ -51,6 +51,19 @@ Not checked: mail from authenticated users, mail created by mailets, and mail fr
 loopback address. jSPF, jDKIM, dnsjava, Guava and James's SMTP hook API are already in the
 James image, so they are `provided` dependencies.
 
+## FromHeaderHook
+Logged-in users may only send as themselves. Without this check, a user could send as
+`admin@`, `noreply@` or another user's mask, and the relay would DKIM-sign the mail for
+our domain, so it would pass DMARC at the recipient.
+
+At the end of the SMTP DATA phase, before James answers, mail from a logged-in session is
+refused with `550 5.7.1` unless the `From:` header (exactly one address), the `Sender:`
+header (if present) and the envelope sender (unless empty) are all the logged-in address,
+compared case-insensitively. Each refusal is logged at WARN (logger
+`com.thusia.mailets.FromHeaderHook`). Sessions that aren't logged in (inbound mail) are
+not touched, and mail created inside James, such as `ForwardAsMask`'s forwards, never
+passes through an SMTP hook. The display name is not checked.
+
 ## Build
 ```
 mvn package
@@ -82,4 +95,11 @@ processor before `RecipientRewriteTable`:
 `CoreCmdHandlerLoader`:
 ```xml
 <handler class="com.thusia.mailets.DmarcSmtpHook"/>
+```
+
+`FromHeaderHook` goes in the `handlerchain` of **every** SMTP server (25, 465, 587), before
+`CoreCmdHandlerLoader`. Port 25 needs it too, because it accepts a login without
+announcing AUTH:
+```xml
+<handler class="com.thusia.mailets.FromHeaderHook"/>
 ```
